@@ -60,14 +60,6 @@ ProjectSettings/
 
 ---
 
-## Screenshots
 
-_Add your screenshots here when ready._
-
----
-
-## License
-
-This project is released for learning and personal use.
 
 

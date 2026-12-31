@@ -22,6 +22,7 @@ namespace DesignLens.UI
 
         private Dropdown _defaultUnitDd;
         private Button _togglePlanesBtn;
+        private Text _diagnosticsBodyText;
 
         public SettingsHelpScreenView(
             Transform parent,
@@ -101,6 +102,23 @@ namespace DesignLens.UI
                 20, DesignLensTheme.SecondaryText);
             UIComponentFactory.SetPreferredHeight(tips, 198f);
 
+            // Platform Diagnostics Card (verifies cross-platform ARCore / ARKit & Safe Area state)
+            Image diagCard = UIComponentFactory.CreateCard("DiagnosticsCard", content, DesignLensTheme.CardSurface, true, true);
+            VerticalLayoutGroup dv = diagCard.gameObject.AddComponent<VerticalLayoutGroup>();
+            dv.padding = new RectOffset(24, 24, 22, 22);
+            dv.spacing = 8f;
+            dv.childControlWidth = true;
+            dv.childControlHeight = true;
+            dv.childForceExpandWidth = true;
+            dv.childForceExpandHeight = false;
+
+            Text dh = UIComponentFactory.CreateText("DH", dv.transform, "Platform & Display Diagnostics", 25, DesignLensTheme.CharcoalText, FontStyle.Bold);
+            UIComponentFactory.SetPreferredHeight(dh, 32f);
+            _diagnosticsBodyText = UIComponentFactory.CreateText("DB", dv.transform,
+                "",
+                19, DesignLensTheme.SecondaryText);
+            UIComponentFactory.SetPreferredHeight(_diagnosticsBodyText, 96f);
+
             // About / Academic Credits Card
             Image aboutCard = UIComponentFactory.CreateCard("AboutCard", content, DesignLensTheme.SoftCream, false, true);
             VerticalLayoutGroup av = aboutCard.gameObject.AddComponent<VerticalLayoutGroup>();
@@ -115,7 +133,7 @@ namespace DesignLens.UI
             UIComponentFactory.SetPreferredHeight(ah, 32f);
             Text ab = UIComponentFactory.CreateText("AB", av.transform,
                 DesignLensTheme.Tagline + "\n\n" +
-                "Built with Unity 2021.3, AR Foundation 4.2, ARCore, C#, and modular ScriptableObject architecture.\n" +
+                "Built with Unity 2021.3, AR Foundation 4.2, ARCore (Android), ARKit (iOS), C#, and modular ScriptableObject architecture.\n" +
                 "Note: Spatial validation checks are planning aids based on user-entered room dimensions and AR tracking estimates, not professional architectural or building-code certification.",
                 19, DesignLensTheme.SecondaryText);
             UIComponentFactory.SetPreferredHeight(ab, 152f);
@@ -125,6 +143,13 @@ namespace DesignLens.UI
         {
             _defaultUnitDd.SetValueWithoutNotify((int)_measurements.CurrentRoom.preferredUnit);
             RefreshPlaneButton();
+            if (_diagnosticsBodyText != null)
+            {
+                _diagnosticsBodyText.text =
+                    $"Platform: {PlatformServices.PlatformDisplayName}  •  AR Backend: {PlatformServices.ARBackendName}\n" +
+                    $"Display: {PlatformServices.GetScreenDiagnosticsSummary()}\n" +
+                    $"Target Frame Rate: {Application.targetFrameRate} fps  •  OS: {SystemInfo.operatingSystem}";
+            }
         }
 
         public void OnHide() { }

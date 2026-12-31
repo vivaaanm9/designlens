@@ -12,8 +12,9 @@ using UnityEngine.Android;
 namespace DesignLens.AR
 {
     /// <summary>
-    /// Manages the complete AR session lifecycle: camera permissions, ARCore/ARKit
-    /// availability verification, tracking-state monitoring, and user-facing guidance.
+    /// Manages the complete cross-platform AR session lifecycle for both Android (ARCore)
+    /// and iOS (ARKit): camera permissions, availability verification, tracking interruptions
+    /// (including background/foreground app switching), recovery guidance, and low-memory handling.
     /// Compatible with AR Foundation 4.2.10 (Unity 2021.3.37f1).
     /// </summary>
     public class ARSessionController : MonoBehaviour
@@ -49,12 +50,14 @@ namespace DesignLens.AR
         public float ElapsedScanSeconds { get; private set; }
         public bool HasCameraPermission { get; private set; }
         public bool IsARSupportedOnDevice { get; private set; }
+        public bool IsSessionInterrupted { get; private set; }
 
         public event Action<ARScanState, string> OnScanStateChanged;
         public event Action<string> OnGuidanceChanged;
 
         private bool _isInitializing;
         private bool _hasStartedAR;
+        private bool _wasPaused;
 
         public void BindReferences(
             ARSession session,
@@ -82,11 +85,54 @@ namespace DesignLens.AR
         private void OnEnable()
         {
             ARSession.stateChanged += HandleARSessionStateChanged;
+            Application.lowMemory += HandleLowMemory;
         }
 
         private void OnDisable()
         {
             ARSession.stateChanged -= HandleARSessionStateChanged;
+            Application.lowMemory -= HandleLowMemory;
+            PlatformServices.SetKeepScreenAwake(false);
+        }
+
+        private void OnApplicationPause(bool paused)
+        {
+            if (!_hasStartedAR) return;
+
+            if (paused)
+            {
+                _wasPaused = true;
+                IsSessionInterrupted = true;
+                PlatformServices.SetKeepScreenAwake(false);
+            }
+            else if (_wasPaused)
+            {
+                _wasPaused = false;
+                PlatformServices.SetKeepScreenAwake(true);
+
+                // Verify camera permission was not revoked while backgrounded
+                if (!CheckCurrentCameraPermission())
+                {
+                    HasCameraPermission = false;
+                    SetState(
+                        ARScanState.PermissionDenied,
+                        "Camera permission revoked",
+                        "Camera access was disabled in Settings. Re-enable permission to resume AR.");
+                    return;
+                }
+
+                // Guide user through relocalization after ARKit / ARCore interruption
+                SetState(
+                    ARScanState.TrackingLost,
+                    "Resuming AR tracking...",
+                    "Hold your device steady or point toward a previously scanned area to relocalize.");
+            }
+        }
+
+        private void HandleLowMemory()
+        {
+            Debug.LogWarning("[DesignLens] Device low memory warning received — unloading unused cached assets.");
+            Resources.UnloadUnusedAssets();
         }
 
         public void AutoResolveReferences()
@@ -101,11 +147,12 @@ namespace DesignLens.AR
         }
 
         /// <summary>
-        /// Begins permission checks, AR availability verification, and starts scanning.
+        /// Begins permission checks, ARCore/ARKit availability verification, and starts scanning.
         /// </summary>
         public void StartARExperience()
         {
             AutoResolveReferences();
+            PlatformServices.SetKeepScreenAwake(true);
             if (_isInitializing) return;
             StartCoroutine(InitializeARRoutine());
         }
@@ -117,6 +164,8 @@ namespace DesignLens.AR
         {
             ElapsedScanSeconds = 0f;
             IsLowLightWarning = false;
+            IsSessionInterrupted = false;
+            PlatformServices.SetKeepScreenAwake(true);
 
             if (arSession != null)
             {
@@ -158,6 +207,7 @@ namespace DesignLens.AR
 
             if (horizontalCount > 0)
             {
+                IsSessionInterrupted = false;
                 string summary = verticalCount > 0
                     ? $"{horizontalCount} floor & {verticalCount} wall plane(s) ready"
                     : $"{horizontalCount} floor surface(s) detected";
@@ -173,16 +223,18 @@ namespace DesignLens.AR
         {
             _isInitializing = true;
             ElapsedScanSeconds = 0f;
+            string backend = PlatformServices.ARBackendName;
+
             SetState(ARScanState.Initializing, "Checking camera permissions...", "DesignLens needs camera access to scan your physical room.");
 
-            // 1. Camera permission handling (Android runtime / iOS native)
+            // 1. Camera permission handling (Android runtime / iOS native prompt)
             yield return RequestCameraPermissionRoutine();
             if (!HasCameraPermission)
             {
                 SetState(
                     ARScanState.PermissionDenied,
                     "Camera permission required",
-                    "Camera access was denied. Enable camera permission in device Settings to use live AR scanning.");
+                    "Camera access was denied. Tap Open Settings to enable camera permission and use live AR scanning.");
                 _isInitializing = false;
                 yield break;
             }
@@ -192,31 +244,34 @@ namespace DesignLens.AR
             IsARSupportedOnDevice = false;
             SetState(
                 ARScanState.Unsupported,
-                "AR preview requires a supported mobile device",
-                "Unity Editor has no live ARCore/ARKit feed. You can still browse the catalogue, measure rooms, customize finishes, and save layouts.");
+                "AR preview requires a physical device",
+                "Unity Editor has no live ARCore/ARKit camera feed. Catalogue, room measurements, customization, validation, and saving remain usable.");
             _isInitializing = false;
             yield break;
 #else
-            SetState(ARScanState.Initializing, "Verifying AR support...", "Checking ARCore / ARKit availability on this device.");
+            SetState(ARScanState.Initializing, $"Verifying {backend} support...", $"Checking {backend} availability on this device.");
 
             if (ARSession.state == ARSessionState.None || ARSession.state == ARSessionState.CheckingAvailability)
             {
                 yield return ARSession.CheckAvailability();
             }
 
+#if UNITY_ANDROID
+            // ARCore services installation prompt applies only on Android
             if (ARSession.state == ARSessionState.NeedsInstall)
             {
-                SetState(ARScanState.Initializing, "Installing AR services...", "Please complete the ARCore services update prompt.");
+                SetState(ARScanState.Initializing, "Installing Google Play Services for AR...", "Please complete the ARCore services update prompt.");
                 yield return ARSession.Install();
             }
+#endif
 
             if (ARSession.state == ARSessionState.Unsupported)
             {
                 IsARSupportedOnDevice = false;
                 SetState(
                     ARScanState.Unsupported,
-                    "AR is not supported on this device",
-                    "Your device does not support ARCore/ARKit tracking. Room measurements, catalogue browsing, and design planning remain available.");
+                    $"{backend} is not supported on this device",
+                    $"This device does not support {backend} world tracking. Room measurements, catalogue browsing, and design planning remain available.");
                 _isInitializing = false;
                 yield break;
             }
@@ -240,8 +295,19 @@ namespace DesignLens.AR
             if (anchorManager != null) anchorManager.enabled = true;
 
             _hasStartedAR = true;
-            SetState(ARScanState.Scanning, "Scanning your room...", "Point the camera at a well-lit floor and move slowly in a gentle arc.");
+            SetState(ARScanState.Scanning, $"Scanning your room ({backend})...", "Point the camera at a well-lit floor and move slowly in a gentle arc.");
             _isInitializing = false;
+#endif
+        }
+
+        private bool CheckCurrentCameraPermission()
+        {
+#if UNITY_ANDROID && !UNITY_EDITOR
+            return Permission.HasUserAuthorizedPermission(Permission.Camera);
+#elif UNITY_IOS && !UNITY_EDITOR
+            return Application.HasUserAuthorization(UserAuthorization.WebCam);
+#else
+            return true;
 #endif
         }
 
@@ -284,10 +350,10 @@ namespace DesignLens.AR
                 }
             }
 
-            // Poll tracking failure reasons during active AR session
             if (ARSession.state == ARSessionState.SessionTracking)
             {
                 LastNotTrackingReason = NotTrackingReason.None;
+                IsSessionInterrupted = false;
             }
             else if (ARSession.notTrackingReason != LastNotTrackingReason)
             {
@@ -305,7 +371,7 @@ namespace DesignLens.AR
             {
                 case ARSessionState.Unsupported:
                     IsARSupportedOnDevice = false;
-                    SetState(ARScanState.Unsupported, "AR unsupported", "This device does not support ARCore/ARKit.");
+                    SetState(ARScanState.Unsupported, $"{PlatformServices.ARBackendName} unsupported", $"This device does not support {PlatformServices.ARBackendName}.");
                     break;
                 case ARSessionState.SessionInitializing:
                     if (_hasStartedAR)
@@ -314,6 +380,7 @@ namespace DesignLens.AR
                     }
                     break;
                 case ARSessionState.SessionTracking:
+                    IsSessionInterrupted = false;
                     if (CurrentState == ARScanState.TrackingLost || CurrentState == ARScanState.Initializing)
                     {
                         SetState(ARScanState.Scanning, "Tracking active", "Move slowly over floors and walls to map surfaces.");
@@ -343,13 +410,15 @@ namespace DesignLens.AR
                     SetState(ARScanState.TrackingLost, "Moving too fast", "Please slow down your phone movement to stabilize AR tracking.");
                     break;
                 case NotTrackingReason.Relocalizing:
+                    IsSessionInterrupted = true;
                     SetState(ARScanState.TrackingLost, "Relocalizing...", "Return slowly to an area you already scanned to recover tracking.");
                     break;
                 case NotTrackingReason.CameraUnavailable:
-                    SetState(ARScanState.SessionError, "Camera unavailable", "Another application may be using the camera. Close it and tap Retry.");
+                    IsSessionInterrupted = true;
+                    SetState(ARScanState.SessionError, "Camera unavailable", "Another app or system call may be using the camera. Return here and tap Restart.");
                     break;
                 case NotTrackingReason.Unsupported:
-                    SetState(ARScanState.Unsupported, "AR unsupported", "Required AR hardware or software is unavailable on this device.");
+                    SetState(ARScanState.Unsupported, $"{PlatformServices.ARBackendName} unsupported", "Required AR hardware or software is unavailable on this device.");
                     break;
             }
         }
@@ -357,6 +426,7 @@ namespace DesignLens.AR
         public string GetTrackingQualityLabel()
         {
             if (!_hasStartedAR) return CurrentState == ARScanState.Unsupported ? "Unavailable" : "Standby";
+            if (IsSessionInterrupted) return "Interrupted";
             if (ARSession.state == ARSessionState.SessionTracking)
             {
                 return IsLowLightWarning ? "Fair (Low Light)" : "Good";

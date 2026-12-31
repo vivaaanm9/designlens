@@ -11,6 +11,7 @@ using DesignLens.Data;
 using DesignLens.Furniture;
 using DesignLens.Measurements;
 using DesignLens.SaveSystem;
+using DesignLens.Utilities;
 using DesignLens.Validation;
 
 namespace DesignLens.UI
@@ -62,6 +63,7 @@ namespace DesignLens.UI
             if (_initialized) return;
             _initialized = true;
 
+            PlatformServices.ApplyMobilePerformanceDefaults();
             EnsureEventSystem();
             EnsureARRigs();
             EnsureManagers();
@@ -198,11 +200,25 @@ namespace DesignLens.UI
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1080f, 1920f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
-            scaler.matchWidthOrHeight = 0.5f;
+            scaler.matchWidthOrHeight = PlatformServices.IsTabletScreen() ? 0.85f : 0.4f;
 
             canvasGo.AddComponent<GraphicRaycaster>();
+            canvasGo.AddComponent<ResponsiveCanvasFitter>();
 
-            // Safe-area aware container for notched mobile phones & tablets
+            // Full-bleed ivory backdrop behind safe area so iPhone notch & home indicator never show black bars
+            Image fullBleedBg = UIComponentFactory.CreatePanel("FullBleedBackdrop", canvasGo.transform, DesignLensTheme.IvoryBackground);
+            UIComponentFactory.Stretch(fullBleedBg.rectTransform);
+            fullBleedBg.raycastTarget = false;
+
+            // Hide full-bleed backdrop automatically during live AR camera screens
+            NavigationController.OnScreenChanged += screen =>
+            {
+                bool liveCamera = screen == AppScreen.RoomScanner || screen == AppScreen.ARStudio;
+                fullBleedBg.gameObject.SetActive(!liveCamera);
+                PlatformServices.SetKeepScreenAwake(liveCamera);
+            };
+
+            // Safe-area aware container for notched iPhones, Android punch-holes & tablets
             RectTransform safeRoot = UIComponentFactory.CreateRect("SafeAreaRoot", canvasGo.transform);
             UIComponentFactory.Stretch(safeRoot);
             safeRoot.gameObject.AddComponent<SafeAreaFitter>();
@@ -225,7 +241,57 @@ namespace DesignLens.UI
     }
 
     /// <summary>
-    /// Adjusts a RectTransform dynamically to match device display cutouts/safe areas.
+    /// Dynamically tunes CanvasScaler matchWidthOrHeight for varying phone &amp; tablet aspect ratios
+    /// (e.g., iPhone 19.5:9, Android 20:9, iPad 4:3) so layouts remain balanced across devices.
+    /// </summary>
+    public class ResponsiveCanvasFitter : MonoBehaviour
+    {
+        private CanvasScaler _scaler;
+        private Vector2Int _lastSize;
+
+        private void Awake()
+        {
+            _scaler = GetComponent<CanvasScaler>();
+            Apply();
+        }
+
+        private void Update()
+        {
+            if (Screen.width != _lastSize.x || Screen.height != _lastSize.y)
+            {
+                Apply();
+            }
+        }
+
+        private void Apply()
+        {
+            if (_scaler == null || Screen.width <= 0 || Screen.height <= 0) return;
+            _lastSize = new Vector2Int(Screen.width, Screen.height);
+
+            float aspect = (float)Screen.width / Screen.height;
+            // Portrait phones (~0.45-0.56) favor width matching; tablets (~0.70-0.80) and landscape favor height matching.
+            if (aspect >= 1.0f)
+            {
+                _scaler.matchWidthOrHeight = 1.0f;
+            }
+            else if (aspect >= 0.68f)
+            {
+                _scaler.matchWidthOrHeight = 0.85f;
+            }
+            else if (aspect <= 0.48f)
+            {
+                _scaler.matchWidthOrHeight = 0.25f;
+            }
+            else
+            {
+                _scaler.matchWidthOrHeight = 0.45f;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Adjusts a RectTransform dynamically to match iPhone/Android display cutouts, Dynamic Island,
+    /// and home-indicator safe areas.
     /// </summary>
     public class SafeAreaFitter : MonoBehaviour
     {

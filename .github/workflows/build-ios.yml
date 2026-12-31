@@ -1,0 +1,237 @@
+name: Build iOS App (No Mac Required)
+
+on:
+  workflow_dispatch:
+    inputs:
+      distribution_mode:
+        description: "unsigned-ipa (Free Apple ID + Sideloadly) OR testflight (requires paid Apple Developer secrets)"
+        required: true
+        default: "unsigned-ipa"
+        type: choice
+        options:
+          - unsigned-ipa
+          - testflight
+  push:
+    branches:
+      - main
+    paths:
+      - "Assets/**"
+      - "Packages/**"
+      - "ProjectSettings/**"
+      - ".github/workflows/build-ios.yml"
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # =========================================================================
+  # STAGE 1: Export Xcode project using Unity Personal on Ubuntu (fast/cheap)
+  # =========================================================================
+  export-xcode-project:
+    name: "1. Export iOS Xcode Project (Unity 2021.3.37f1)"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-iOS-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-iOS-
+
+      - name: Export iOS Xcode Project via GameCI (Unity Personal)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        with:
+          unityVersion: 2021.3.37f1
+          targetPlatform: iOS
+          buildMethod: DesignLens.Editor.DesignLensCloudBuild.BuildIOS
+          buildsPath: build
+          allowDirtyBuild: true
+
+      - name: Upload Xcode Project Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: designlens-xcode-project
+          path: build/iOS
+          retention-days: 7
+
+  # =========================================================================
+  # STAGE 2: Compile .ipa on cloud macOS runner (NO local MacBook needed!)
+  # =========================================================================
+  compile-ios-ipa:
+    name: "2. Compile iPhone .ipa (Cloud macOS)"
+    needs: export-xcode-project
+    runs-on: macos-latest
+    steps:
+      - name: Download Xcode Project
+        uses: actions/download-artifact@v4
+        with:
+          name: designlens-xcode-project
+          path: build/iOS
+
+      - name: Locate generated Xcode project
+        id: xcodeproj
+        run: |
+          PROJ_DIR=$(dirname "$(find build/iOS -maxdepth 3 -name 'Unity-iPhone.xcodeproj' | head -n 1)")
+          if [ -z "$PROJ_DIR" ]; then
+            echo "::error::Unity-iPhone.xcodeproj not found inside build/iOS"
+            find build/iOS -maxdepth 4
+            exit 1
+          fi
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found Xcode project in: $PROJ_DIR"
+
+      - name: Verify CocoaPods (if Podfile exists)
+        working-directory: ${{ steps.xcodeproj.outputs.dir }}
+        run: |
+          if [ -f "Podfile" ]; then
+            pod install
+          fi
+
+      # ---------- MODE A: Free unsigned .ipa (for Sideloadly / AltServer on Windows) ----------
+      - name: Build Unsigned .ipa (Free Apple ID via Sideloadly)
+        if: ${{ inputs.distribution_mode != 'testflight' }}
+        working-directory: ${{ steps.xcodeproj.outputs.dir }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out-ios"
+          BUILD_FLAG="-project Unity-iPhone.xcodeproj"
+          if [ -d "Unity-iPhone.xcworkspace" ]; then
+            BUILD_FLAG="-workspace Unity-iPhone.xcworkspace"
+          fi
+
+          xcodebuild $BUILD_FLAG \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/ci-app-out" \
+            build
+
+          APP_PATH=$(find ci-app-out -maxdepth 2 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "::error::Compiled .app bundle not found!"
+            exit 1
+          fi
+
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r "$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh "$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa"
+
+      - name: Upload Unsigned .ipa Artifact
+        if: ${{ inputs.distribution_mode != 'testflight' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesignLens-iOS-Unsigned-IPA
+          path: out-ios/DesignLens-iOS-Unsigned.ipa
+          retention-days: 30
+
+      # ---------- MODE B: Signed .ipa + Direct TestFlight Upload ($99/yr Apple Developer) ----------
+      - name: Import Apple Signing Certificate & Provisioning Profile
+        if: ${{ inputs.distribution_mode == 'testflight' }}
+        env:
+          IOS_BUILD_CERTIFICATE_BASE64: ${{ secrets.IOS_BUILD_CERTIFICATE_BASE64 }}
+          IOS_P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          CERTIFICATE_PATH=$RUNNER_TEMP/build_certificate.p12
+          PP_PATH=$RUNNER_TEMP/build_pp.mobileprovision
+          KEYCHAIN_PATH=$RUNNER_TEMP/app-signing.keychain-db
+
+          echo -n "$IOS_BUILD_CERTIFICATE_BASE64" | base64 --decode -o "$CERTIFICATE_PATH"
+          echo -n "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode -o "$PP_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERTIFICATE_PATH" -P "$IOS_P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+          mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
+          cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
+
+      - name: Archive, Sign & Export .ipa for TestFlight
+        if: ${{ inputs.distribution_mode == 'testflight' }}
+        working-directory: ${{ steps.xcodeproj.outputs.dir }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          IOS_PROFILE_NAME: ${{ secrets.IOS_PROFILE_NAME }}
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/out-ios"
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>app-store</string>
+            <key>teamID</key>
+            <string>${APPLE_TEAM_ID}</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.designlens.app</key>
+              <string>${IOS_PROFILE_NAME}</string>
+            </dict>
+            <key>uploadSymbols</key>
+            <true/>
+            <key>signingStyle</key>
+            <string>manual</string>
+          </dict>
+          </plist>
+          EOF
+
+          xcodebuild -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/DesignLens.xcarchive" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
+            ENABLE_BITCODE=NO \
+            archive
+
+          xcodebuild -exportArchive \
+            -archivePath "$PWD/DesignLens.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$GITHUB_WORKSPACE/out-ios"
+
+      - name: Upload Signed .ipa to Apple TestFlight
+        if: ${{ inputs.distribution_mode == 'testflight' }}
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_CONTENT: ${{ secrets.APP_STORE_CONNECT_API_KEY_CONTENT }}
+        run: |
+          mkdir -p ~/.appstoreconnect/private_keys
+          echo -n "$APP_STORE_CONNECT_API_KEY_CONTENT" > ~/.appstoreconnect/private_keys/AuthKey_${APP_STORE_CONNECT_API_KEY_ID}.p8
+          IPA_FILE=$(find "$GITHUB_WORKSPACE/out-ios" -name "*.ipa" | head -n 1)
+          xcrun altool --upload-app --type ios --file "$IPA_FILE" \
+            --apiKey "$APP_STORE_CONNECT_API_KEY_ID" \
+            --apiIssuer "$APP_STORE_CONNECT_API_ISSUER_ID"
+
+      - name: Upload Signed .ipa Artifact
+        if: ${{ inputs.distribution_mode == 'testflight' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesignLens-iOS-TestFlight-IPA
+          path: out-ios/*.ipa
+          retention-days: 30

@@ -2,7 +2,7 @@
 
 **Visualize Your Space Before You Design.**
 
-DesignLens is a mobile-first Augmented Reality interior design application built with **Unity 2021.3.37f1**, **C#**, **AR Foundation 4.2.10**, and **ARCore 4.2.10**. It upgrades and completes the reference `AR-Interior-Design-App-` repository into a modular, fully structured **Scan → Select → Place → Manipulate → Validate → Finalise** studio suitable for Diploma Computer Engineering evaluation and real smartphone demonstration.
+DesignLens is a **cross-platform mobile-first Augmented Reality interior design application** supporting both **Android (ARCore)** and **iOS (ARKit)** from a single shared **Unity `2021.3.37f1`**, **C#**, and **AR Foundation `4.2.10`** project. It upgrades and completes the reference `AR-Interior-Design-App-` repository into a modular, fully structured **Scan → Select → Place → Manipulate → Validate → Finalise** studio suitable for Diploma Computer Engineering evaluation and real smartphone demonstration.
 
 ---
 
@@ -87,43 +87,22 @@ Assets/
 ## Tech Stack
 
 - **Engine**: Unity `2021.3.37f1` (Built-in Render Pipeline)
-- **Language**: C#
-- **AR Framework**: AR Foundation `4.2.10` + ARCore XR Plugin `4.2.10`
-- **UI**: Unity UI (`uGUI`) with safe-area fitting and responsive `CanvasScaler` (1080×1920 reference)
+- **Language**: C# (shared single codebase; minimal platform-specific bridge isolated in `PlatformServices.cs` & `DesignLensNative.mm`)
+- **AR Framework**: AR Foundation `4.2.10` + **ARCore XR Plugin `4.2.10`** (Android) + **ARKit XR Plugin `4.2.10`** (iOS)
+- **UI**: Unity UI (`uGUI`) with full-bleed backdrop, dynamic iPhone/Android safe-area fitting, and tablet/phone responsive `CanvasScaler`
+- **Performance**: `60 fps` target frame rate on both platforms, ETC2 (Android) & ASTC (iOS) texture compression, low-memory asset unloading
 - **Persistence**: `JsonUtility` (`com.unity.modules.jsonserialize`) + PNG snapshots (`com.unity.modules.screencapture`)
 
 ---
 
-## Setup & One-Click Configuration (Unity 2021.3.37f1)
+## Cross-Platform Setup & Build Guide
 
-1. Open `C:\Vivaan\DesignLens\AR-Interior-Design-App-` in **Unity Hub → Unity 2021.3.37f1** (with **Android Build Support** + SDK/NDK/OpenJDK installed).
-2. Wait for package import and script compilation to finish.
-3. From the top menu bar, click:
-   **`DesignLens → Configure Project & Build Assets`**
-   This automatically:
-   - Measures real mesh `Bounds` for all 60+ existing sofa & BigFurniturePack prefabs.
-   - Generates `FurnitureItem` and `MaterialOption` ScriptableObjects wired to real repository textures and thumbnails.
-   - Builds `Assets/DesignLens/Resources/DesignLensCatalogue.asset`.
-   - Configures the translucent AR plane material & `PlayerSettings` (`DesignLens`, `com.designlens.app`, portrait orientation, camera usage description).
-   - Creates and registers `Assets/DesignLens/Scenes/DesignLens.unity` as Build Scene `0`.
-4. Even before running the wizard, `DesignLensBootstrap` ensures opening `Assets/project.unity` launches the complete DesignLens UI with metadata defaults.
+See **[IPHONE_NO_MAC_GUIDE.md](IPHONE_NO_MAC_GUIDE.md)** for the **Windows-only, no-MacBook iPhone setup** (automated GitHub Actions cloud builds with Unity Personal → free Sideloadly install OR TestFlight), and **[CROSS_PLATFORM_BUILD_GUIDE.md](CROSS_PLATFORM_BUILD_GUIDE.md)** for full Android (APK/AAB) & iOS Xcode details.
 
----
-
-## Android Build Procedure
-
-1. Go to **File → Build Settings → Android → Switch Platform**.
-2. Confirm **Assets/DesignLens/Scenes/DesignLens.unity** is checked at index `0`.
-3. Under **Project Settings → Player → Android**:
-   - **Package Name**: `com.designlens.app`
-   - **Minimum API Level**: Android 7.0 (API 24)
-   - **Target API Level**: Automatic (highest installed)
-   - **Scripting Backend**: IL2CPP, **Target Architectures**: ARM64 (checked)
-   - **Graphics APIs**: OpenGLES3 (Vulkan removed for ARCore compatibility)
-4. Under **Project Settings → XR Plug-in Management → Android**, verify **ARCore** is enabled.
-5. Connect an ARCore-supported Android phone with **USB Debugging** enabled and click **Build And Run**.
-
-> **iOS / ARKit note**: The repository currently includes `com.unity.xr.arfoundation` and `com.unity.xr.arcore`. To build for iOS, install **`com.unity.xr.arkit` (`4.2.10`)** via Package Manager on macOS/Xcode and enable ARKit in XR Plug-in Management.
+### Quick Menu Actions in Unity `2021.3.37f1`
+- **`DesignLens → Cross-Platform Build Manager`** — unified readiness checker, signing panel, and APK / AAB / Xcode export buttons.
+- **`DesignLens → Configure Project & Build Assets`** — links all 60+ furniture prefabs/textures, generates branded icons & iOS launch screen, configures settings, and builds `DesignLens.unity`.
+- **`DesignLens → Configure Cross-Platform XR (Android & iOS)`** — configures `ARCoreLoader` (Android) and `ARKitLoader` (iOS) independently via XR Plug-in Management.
 
 ---
 

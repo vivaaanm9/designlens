@@ -59,12 +59,19 @@ namespace DesignLens.Editor
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
 
-            EditorUtility.DisplayDialog(
-                "DesignLens Setup Complete",
-                $"Linked {catalogue.items.Count} real 3D furniture items with measured bounds, " +
-                $"{furnMats.Count + wallMats.Count + floorMats.Count} material finishes, " +
-                "configured AR plane overlay, updated PlayerSettings, and created Assets/DesignLens/Scenes/DesignLens.unity.",
-                "Awesome");
+            if (!Application.isBatchMode)
+            {
+                EditorUtility.DisplayDialog(
+                    "DesignLens Setup Complete",
+                    $"Linked {catalogue.items.Count} real 3D furniture items with measured bounds, " +
+                    $"{furnMats.Count + wallMats.Count + floorMats.Count} material finishes, " +
+                    "configured AR plane overlay, updated PlayerSettings, and created Assets/DesignLens/Scenes/DesignLens.unity.",
+                    "Awesome");
+            }
+            else
+            {
+                Debug.Log($"[DesignLens] Headless setup complete: {catalogue.items.Count} furniture items, {furnMats.Count + wallMats.Count + floorMats.Count} materials.");
+            }
         }
 
         private static void EnsureFolders()
@@ -102,16 +109,9 @@ namespace DesignLens.Editor
 
         private static void ConfigurePlayerSettings()
         {
-            PlayerSettings.companyName = "DesignLens";
-            PlayerSettings.productName = "DesignLens";
-            PlayerSettings.bundleVersion = "1.0.0";
-            PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.Android, "com.designlens.app");
-            PlayerSettings.SetApplicationIdentifier(BuildTargetGroup.iOS, "com.designlens.app");
-            PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel24;
-            PlayerSettings.Android.targetSdkVersion = AndroidSdkVersions.AndroidApiLevelAuto;
-            PlayerSettings.iOS.cameraUsageDescription =
-                "DesignLens uses the camera to scan your room and visualize true-to-scale 3D furniture in Augmented Reality.";
-            PlayerSettings.defaultInterfaceOrientation = UIOrientation.Portrait;
+            // Apply full cross-platform Android (ARCore) & iOS (ARKit) settings + icons/launch screen
+            CrossPlatformXRConfigurator.ConfigurePlayerSettingsAndroidAndiOS(false);
+            DesignLensAssetGenerator.GenerateAndAssignBranding();
         }
 
         private static Material ConfigurePlaneMaterialAndPrefab()

@@ -24,6 +24,7 @@ namespace DesignLens.UI
         private Text _trackingQualityText;
         private Text _surfaceCountText;
         private Text _guidanceText;
+        private Button _openSettingsBtn;
         private Button _continueBtn;
 
         public RoomScannerScreenView(
@@ -116,6 +117,8 @@ namespace DesignLens.UI
             UIComponentFactory.SetPreferredHeight(_guidanceText, 78f);
 
             HorizontalLayoutGroup btnRow = UIComponentFactory.AddRow(bVlg.transform, "ScanActions", 14f, 76f);
+            _openSettingsBtn = UIComponentFactory.CreateOutlineButton("OpenSettingsBtn", btnRow.transform, "Open Settings", () => PlatformServices.OpenAppSettings(), 21, 74f);
+            _openSettingsBtn.gameObject.SetActive(false);
             UIComponentFactory.CreateOutlineButton("MeasureBtn", btnRow.transform, "Room Dimensions", () => _nav.NavigateTo(AppScreen.Measurements), 21, 74f);
             _continueBtn = UIComponentFactory.CreateButton("ContinueBtn", btnRow.transform, "Continue to Studio", DesignLensTheme.SuccessGreen, DesignLensTheme.LightText, () => _nav.NavigateTo(AppScreen.ARStudio), 22, 74f);
         }
@@ -167,6 +170,8 @@ namespace DesignLens.UI
                     _statusBadge.color = DesignLensTheme.TaupeAccent;
                     break;
             }
+
+            _openSettingsBtn.gameObject.SetActive(state == ARScanState.PermissionDenied);
 
             // Always allow continuing to Studio if surface ready OR if user wants to plan offline on unsupported/editor device
             bool canContinue = state == ARScanState.SurfaceReady || state == ARScanState.Unsupported || _planeVisualizer.HorizontalPlaneCount > 0;

@@ -26,26 +26,64 @@ concurrency:
 
 jobs:
   # =========================================================================
-  # STAGE 1: Export Xcode project using Unity Personal on Ubuntu (fast/cheap)
+  # Single native macOS-14 job: Unity 2021.3.37f1 iOS export + Xcode -> .ipa
+  # (Pinned to macos-14 for Unity 2021.3.37f1 / ARKit 4.2.10 compatibility;
+  #  free unlimited minutes on public GitHub repositories.)
   # =========================================================================
-  export-xcode-project:
-    name: "1. Export iOS Xcode Project (Unity 2021.3.37f1)"
-    runs-on: ubuntu-latest
+  build-ios-ipa:
+    name: "Build iOS App (.ipa) on macOS-14"
+    runs-on: macos-14
+    timeout-minutes: 90
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           lfs: true
 
+      - name: Verify Unity Personal License Secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          MISSING=0
+          if [ -z "$UNITY_LICENSE" ]; then
+            echo "::error::Missing GitHub secret: UNITY_LICENSE (paste full XML from Unity_lic.ulf)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_EMAIL" ]; then
+            echo "::error::Missing GitHub secret: UNITY_EMAIL (your free Unity account email)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_PASSWORD" ]; then
+            echo "::error::Missing GitHub secret: UNITY_PASSWORD (your free Unity account password)."
+            MISSING=1
+          fi
+          if [ "$MISSING" -eq 1 ]; then
+            echo "::error::Add secrets at https://github.com/${{ github.repository }}/settings/secrets/actions"
+            echo "::error::No Unity Hub on Windows? Run Actions -> 'Request Unity Personal License (.alf)' first."
+            exit 1
+          fi
+          if ! echo "$UNITY_LICENSE" | grep -q "<License"; then
+            echo "::error::UNITY_LICENSE does not look like valid Unity_lic.ulf XML (missing <License tag)."
+            exit 1
+          fi
+          echo "Unity Personal license secrets verified (presence & XML structure OK)."
+
       - name: Cache Unity Library
         uses: actions/cache@v4
         with:
           path: Library
-          key: Library-iOS-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          key: Library-macOS-iOS-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
           restore-keys: |
-            Library-iOS-
+            Library-macOS-iOS-
 
-      - name: Export iOS Xcode Project via GameCI (Unity Personal)
+      - name: Inspect available Xcode version
+        run: |
+          xcodebuild -version
+          ls -d /Applications/Xcode*.app || true
+
+      - name: Activate Unity Personal & Export iOS Xcode Project
         uses: game-ci/unity-builder@v4
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -59,48 +97,27 @@ jobs:
           buildsPath: build
           allowDirtyBuild: true
 
-      - name: Upload Xcode Project Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: designlens-xcode-project
-          path: build/iOS
-          retention-days: 7
-
-  # =========================================================================
-  # STAGE 2: Compile .ipa on cloud macOS runner (NO local MacBook needed!)
-  # =========================================================================
-  compile-ios-ipa:
-    name: "2. Compile iPhone .ipa (Cloud macOS)"
-    needs: export-xcode-project
-    runs-on: macos-latest
-    steps:
-      - name: Download Xcode Project
-        uses: actions/download-artifact@v4
-        with:
-          name: designlens-xcode-project
-          path: build/iOS
-
       - name: Locate generated Xcode project
         id: xcodeproj
         run: |
           PROJ_DIR=$(dirname "$(find build/iOS -maxdepth 3 -name 'Unity-iPhone.xcodeproj' | head -n 1)")
-          if [ -z "$PROJ_DIR" ]; then
+          if [ -z "$PROJ_DIR" ] || [ ! -d "$PROJ_DIR/Unity-iPhone.xcodeproj" ]; then
             echo "::error::Unity-iPhone.xcodeproj not found inside build/iOS"
-            find build/iOS -maxdepth 4
+            find build/iOS -maxdepth 4 || true
             exit 1
           fi
           echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
-          echo "Found Xcode project in: $PROJ_DIR"
+          echo "Found Xcode project at: $PROJ_DIR"
 
-      - name: Verify CocoaPods (if Podfile exists)
+      - name: Install CocoaPods (if Podfile exists)
         working-directory: ${{ steps.xcodeproj.outputs.dir }}
         run: |
           if [ -f "Podfile" ]; then
             pod install
           fi
 
-      # ---------- MODE A: Free unsigned .ipa (for Sideloadly / AltServer on Windows) ----------
-      - name: Build Unsigned .ipa (Free Apple ID via Sideloadly)
+      # ---------- MODE A: Free unsigned .ipa (for Sideloadly + free Apple ID) ----------
+      - name: Compile & Package Unsigned .ipa (Sideloadly Compatible)
         if: ${{ inputs.distribution_mode != 'testflight' }}
         working-directory: ${{ steps.xcodeproj.outputs.dir }}
         run: |
@@ -110,6 +127,7 @@ jobs:
             BUILD_FLAG="-workspace Unity-iPhone.xcworkspace"
           fi
 
+          set -o pipefail
           xcodebuild $BUILD_FLAG \
             -scheme Unity-iPhone \
             -configuration Release \
@@ -120,7 +138,7 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             ENABLE_BITCODE=NO \
             CONFIGURATION_BUILD_DIR="$PWD/ci-app-out" \
-            build
+            build 2>&1 | tee "$GITHUB_WORKSPACE/out-ios/xcodebuild.log"
 
           APP_PATH=$(find ci-app-out -maxdepth 2 -name "*.app" | head -n 1)
           if [ -z "$APP_PATH" ]; then
@@ -128,18 +146,36 @@ jobs:
             exit 1
           fi
 
-          mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-          zip -r "$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa" Payload
-          rm -rf Payload
-          ls -lh "$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa"
+          # Verify essential iOS bundle contents required by Sideloadly / iOS
+          if [ ! -f "$APP_PATH/Info.plist" ]; then
+            echo "::error::Info.plist missing inside $APP_PATH"
+            exit 1
+          fi
+          echo "Verified NSCameraUsageDescription:"
+          /usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "$APP_PATH/Info.plist" || true
+          echo "Bundle Identifier:"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist" || true
 
-      - name: Upload Unsigned .ipa Artifact
-        if: ${{ inputs.distribution_mode != 'testflight' }}
+          # Preserve symlinks (-y) inside embedded .framework bundles for Sideloadly re-signing
+          mkdir -p Payload
+          cp -Rp "$APP_PATH" Payload/
+          zip -ry "$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa" Payload
+          rm -rf Payload
+
+          IPA_PATH="$GITHUB_WORKSPACE/out-ios/DesignLens-iOS-Unsigned.ipa"
+          if [ ! -s "$IPA_PATH" ]; then
+            echo "::error::Generated IPA file is missing or empty!"
+            exit 1
+          fi
+          ls -lh "$IPA_PATH"
+
+      - name: Upload Unsigned .ipa Artifact (for Sideloadly)
+        if: ${{ success() && inputs.distribution_mode != 'testflight' }}
         uses: actions/upload-artifact@v4
         with:
           name: DesignLens-iOS-Unsigned-IPA
           path: out-ios/DesignLens-iOS-Unsigned.ipa
+          if-no-files-found: error
           retention-days: 30
 
       # ---------- MODE B: Signed .ipa + Direct TestFlight Upload ($99/yr Apple Developer) ----------
@@ -198,6 +234,7 @@ jobs:
           </plist>
           EOF
 
+          set -o pipefail
           xcodebuild -project Unity-iPhone.xcodeproj \
             -scheme Unity-iPhone \
             -configuration Release \
@@ -207,7 +244,7 @@ jobs:
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             PROVISIONING_PROFILE_SPECIFIER="$IOS_PROFILE_NAME" \
             ENABLE_BITCODE=NO \
-            archive
+            archive 2>&1 | tee "$GITHUB_WORKSPACE/out-ios/xcodebuild.log"
 
           xcodebuild -exportArchive \
             -archivePath "$PWD/DesignLens.xcarchive" \
@@ -215,7 +252,7 @@ jobs:
             -exportPath "$GITHUB_WORKSPACE/out-ios"
 
       - name: Upload Signed .ipa to Apple TestFlight
-        if: ${{ inputs.distribution_mode == 'testflight' }}
+        if: ${{ success() && inputs.distribution_mode == 'testflight' }}
         env:
           APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
           APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
@@ -229,9 +266,21 @@ jobs:
             --apiIssuer "$APP_STORE_CONNECT_API_ISSUER_ID"
 
       - name: Upload Signed .ipa Artifact
-        if: ${{ inputs.distribution_mode == 'testflight' }}
+        if: ${{ success() && inputs.distribution_mode == 'testflight' }}
         uses: actions/upload-artifact@v4
         with:
           name: DesignLens-iOS-TestFlight-IPA
           path: out-ios/*.ipa
+          if-no-files-found: error
           retention-days: 30
+
+      - name: Upload Failure Diagnostics Logs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesignLens-iOS-Failure-Logs
+          path: |
+            out-ios/xcodebuild.log
+            build/iOS/*.log
+          if-no-files-found: ignore
+          retention-days: 7

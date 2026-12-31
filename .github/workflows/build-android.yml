@@ -19,11 +19,42 @@ jobs:
   build-android-apk:
     name: "Build Android APK (Direct Install)"
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           lfs: true
+
+      - name: Verify Unity Personal License Secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          MISSING=0
+          if [ -z "$UNITY_LICENSE" ]; then
+            echo "::error::Missing GitHub secret: UNITY_LICENSE (paste full XML from Unity_lic.ulf)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_EMAIL" ]; then
+            echo "::error::Missing GitHub secret: UNITY_EMAIL (your free Unity account email)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_PASSWORD" ]; then
+            echo "::error::Missing GitHub secret: UNITY_PASSWORD (your free Unity account password)."
+            MISSING=1
+          fi
+          if [ "$MISSING" -eq 1 ]; then
+            echo "::error::Add secrets at https://github.com/${{ github.repository }}/settings/secrets/actions"
+            echo "::error::No Unity Hub on Windows? Run Actions -> 'Request Unity Personal License (.alf)' first."
+            exit 1
+          fi
+          if ! echo "$UNITY_LICENSE" | grep -q "<License"; then
+            echo "::error::UNITY_LICENSE does not look like valid Unity_lic.ulf XML (missing <License tag)."
+            exit 1
+          fi
+          echo "Unity Personal license secrets verified (presence & XML structure OK)."
 
       - name: Cache Unity Library
         uses: actions/cache@v4
@@ -46,21 +77,64 @@ jobs:
           buildsPath: build
           allowDirtyBuild: true
 
+      - name: Verify Generated APK
+        run: |
+          APK_FILE=$(find build/Android -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ] || [ ! -s "$APK_FILE" ]; then
+            echo "::error::No APK file generated under build/Android!"
+            find build -maxdepth 4 || true
+            exit 1
+          fi
+          ls -lh "$APK_FILE"
+
       - name: Upload APK Artifact
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
           name: DesignLens-Android-APK
           path: build/Android/*.apk
+          if-no-files-found: error
           retention-days: 30
 
   build-android-aab:
     name: "Build Android AAB (Google Play)"
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           lfs: true
+
+      - name: Verify Unity Personal License Secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          MISSING=0
+          if [ -z "$UNITY_LICENSE" ]; then
+            echo "::error::Missing GitHub secret: UNITY_LICENSE (paste full XML from Unity_lic.ulf)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_EMAIL" ]; then
+            echo "::error::Missing GitHub secret: UNITY_EMAIL (your free Unity account email)."
+            MISSING=1
+          fi
+          if [ -z "$UNITY_PASSWORD" ]; then
+            echo "::error::Missing GitHub secret: UNITY_PASSWORD (your free Unity account password)."
+            MISSING=1
+          fi
+          if [ "$MISSING" -eq 1 ]; then
+            echo "::error::Add secrets at https://github.com/${{ github.repository }}/settings/secrets/actions"
+            echo "::error::No Unity Hub on Windows? Run Actions -> 'Request Unity Personal License (.alf)' first."
+            exit 1
+          fi
+          if ! echo "$UNITY_LICENSE" | grep -q "<License"; then
+            echo "::error::UNITY_LICENSE does not look like valid Unity_lic.ulf XML (missing <License tag)."
+            exit 1
+          fi
+          echo "Unity Personal license secrets verified (presence & XML structure OK)."
 
       - name: Cache Unity Library
         uses: actions/cache@v4
@@ -83,9 +157,21 @@ jobs:
           buildsPath: build
           allowDirtyBuild: true
 
+      - name: Verify Generated AAB
+        run: |
+          AAB_FILE=$(find build/Android -name "*.aab" | head -n 1)
+          if [ -z "$AAB_FILE" ] || [ ! -s "$AAB_FILE" ]; then
+            echo "::error::No AAB file generated under build/Android!"
+            find build -maxdepth 4 || true
+            exit 1
+          fi
+          ls -lh "$AAB_FILE"
+
       - name: Upload AAB Artifact
+        if: ${{ success() }}
         uses: actions/upload-artifact@v4
         with:
           name: DesignLens-Android-AAB
           path: build/Android/*.aab
+          if-no-files-found: error
           retention-days: 30

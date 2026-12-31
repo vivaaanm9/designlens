@@ -26,13 +26,13 @@ concurrency:
 
 jobs:
   # =========================================================================
-  # Single native macOS-14 job: Unity 2021.3.37f1 iOS export + Xcode -> .ipa
-  # (Pinned to macos-14 for Unity 2021.3.37f1 / ARKit 4.2.10 compatibility;
-  #  free unlimited minutes on public GitHub repositories.)
+  # Single native macOS-15 job: Unity 2021.3.37f1 iOS export + Xcode -> .ipa
+  # (macos-14 was retired on Nov 2, 2026; macos-15 is pinned for stability
+  #  and is free with unlimited minutes on public GitHub repositories.)
   # =========================================================================
   build-ios-ipa:
-    name: "Build iOS App (.ipa) on macOS-14"
-    runs-on: macos-14
+    name: "Build iOS App (.ipa) on macOS-15"
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Checkout repository
